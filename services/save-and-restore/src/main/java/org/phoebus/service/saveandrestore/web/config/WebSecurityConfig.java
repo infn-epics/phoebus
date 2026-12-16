@@ -148,10 +148,14 @@ public class WebSecurityConfig {
      * @throws Exception on failure
      */
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) {
+    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http.csrf(csrf -> csrf.disable());
         http.authorizeHttpRequests(auth -> auth.anyRequest().authenticated());
         http.httpBasic(withDefaults());
+        // Set explicitly: with OAuth2 enabled there are two AuthenticationProvider beans, and Spring Security then uses
+        // neither but builds its own from the UserDetailsService, without the password encoder: every request with user
+        // name and password fails with status 500.
+        http.authenticationManager(authenticationManager());
 
         // When OAuth2 is enabled, add the JWT filter before the standard authentication filter.
         // Bearer token requests are handled by JwtAuthenticationFilter -> JwtAuthenticationProvider.
