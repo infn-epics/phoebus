@@ -69,9 +69,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -797,9 +794,8 @@ public class LogEntryTableViewController extends LogbookSearchController impleme
                 java.util.List<java.io.File> tempImageFiles = new java.util.ArrayList<>();
                 if (embedImages) {
                     final int[] imgCount = {0};
-                    HttpClient httpClient = HttpClient.newBuilder()
-                            .followRedirects(HttpClient.Redirect.NORMAL)
-                            .build();
+                    // Through the log client: it sends the logbook credentials (Olog may need them to read)
+                    final LogClient attachmentClient = client;
                     for (TableViewListItem item : items) {
                         LogEntry entry = item.getLogEntry();
                         if (entry.getAttachments() == null) continue;
@@ -816,13 +812,12 @@ public class LogEntryTableViewController extends LogbookSearchController impleme
                                     ? URLEncoder.encode(att.getName(), java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20")
                                     : "image";
                             String imgUrl = svcUrl + "/logs/attachments/" + entry.getId() + "/" + encodedName;
-                            try {
-                                HttpRequest req = HttpRequest.newBuilder()
-                                        .uri(URI.create(imgUrl))
-                                        .GET().build();
-                                HttpResponse<byte[]> resp = httpClient.send(req,
-                                        HttpResponse.BodyHandlers.ofByteArray());
-                                if (resp.statusCode() == 200 && resp.body().length > 0) {
+                            try (java.io.InputStream in = att.getName() != null
+                                    ? attachmentClient.getAttachment(entry.getId(), att.getName()) : null) {
+                                final byte[] body = in != null ? in.readAllBytes() : null;
+                                if (body == null || body.length == 0) {
+                                    logger.log(Level.WARNING, "Image not downloaded (see the log client warning): " + imgUrl);
+                                } else {
                                     // Determine extension from content type or filename
                                     String ct = att.getContentType();
                                     String ext = ".png";
@@ -833,7 +828,7 @@ public class LogEntryTableViewController extends LogbookSearchController impleme
                                         ext = "." + ct.substring(6).split("[;+]")[0].trim();
                                     }
                                     Path imgTmp = Files.createTempFile("olog_img_", ext);
-                                    Files.write(imgTmp, resp.body());
+                                    Files.write(imgTmp, body);
                                     imgTmp.toFile().deleteOnExit();
                                     tempImageFiles.add(imgTmp.toFile());
                                     imageDataMap.put(key, imgTmp.toUri().toString());
