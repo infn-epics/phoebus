@@ -34,7 +34,7 @@ public class Preferences {
     public static int connectionTimeout;
 
     /**
-     * Page size used in search UI.
+     * Timeout in ms for the response of a PV to a write operation when restoring a snapshot.
      */
     @Preference
     public static int writeTimeout;

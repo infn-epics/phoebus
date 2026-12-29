@@ -17,12 +17,16 @@ import org.phoebus.applications.saveandrestore.model.ComparisonResult;
 import org.phoebus.applications.saveandrestore.model.ConfigPv;
 import org.phoebus.applications.saveandrestore.model.ConfigurationData;
 import org.phoebus.applications.saveandrestore.model.ComparisonMode;
+import org.phoebus.applications.saveandrestore.model.RestoreResult;
 import org.phoebus.applications.saveandrestore.model.SnapshotItem;
 import org.phoebus.core.vtypes.VTypeHelper;
 import org.phoebus.pv.PV;
 import org.phoebus.pv.PVPool;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -47,6 +51,44 @@ public class SnapshotUtilTest {
         snapshotUtil.restore(List.of(testSnapshotItem));
         var pvValue = pv.asyncRead().get();
         Assertions.assertEquals(1.0, VTypeHelper.toObject(pvValue));
+    }
+
+    private static List<RestoreResult> restoreTestPVs(double value, String... pvNames) {
+        return snapshotUtil.restore(Arrays.stream(pvNames).map(name -> {
+            var configPv = new ConfigPv();
+            configPv.setPvName(name);
+            var snapshotItem = new SnapshotItem();
+            snapshotItem.setConfigPv(configPv);
+            snapshotItem.setValue(VDouble.of(value, Alarm.none(), Time.now(), Display.none()));
+            return snapshotItem;
+        }).toList());
+    }
+
+    /**
+     * PV must not be released, and thus closed, while the write is under way. If it is unknown
+     * whether the write arrived, that must be reported.
+     */
+    @Test
+    public void testRestoreWaitsForWrite() {
+        var writeTimeout = Preferences.writeTimeout;
+        var restorePolicy = Preferences.restorePolicy;
+        Preferences.writeTimeout = 500;
+        try {
+            double value = 1.0;
+            for (var policy : RestorePolicy.values()) {
+                Preferences.restorePolicy = policy;
+                value++;
+                var results = restoreTestPVs(value, "test://normal/a", "test://silent/a", "test://normal/b", "test://silent/b");
+                assertEquals(value, TestPVFactory.server.get("test://normal/a"));
+                assertEquals(value, TestPVFactory.server.get("test://normal/b"));
+                assertEquals(Set.of("test://silent/a", "test://silent/b"),
+                        results.stream().map(r -> r.getSnapshotItem().getConfigPv().getPvName()).collect(Collectors.toSet()));
+                results.forEach(r -> assertTrue(r.getErrorMsg().contains("no response within 500 ms")));
+            }
+        } finally {
+            Preferences.writeTimeout = writeTimeout;
+            Preferences.restorePolicy = restorePolicy;
+        }
     }
 
     @Test
