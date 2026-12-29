@@ -27,9 +27,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -87,7 +89,8 @@ public class SnapshotUtil {
     public synchronized List<RestoreResult> restore(List<SnapshotItem> snapshotItems, long connectionTimeout) {
         // First clean the list of SnapshotItems from read-only elements.
         List<SnapshotItem> cleanedSnapshotItems = cleanSnapshotItems(snapshotItems);
-        List<RestoreResult> restoreResultList = new ArrayList<>();
+        // Filled concurrently if restore policy is ASYNCHRONOUS
+        List<RestoreResult> restoreResultList = Collections.synchronizedList(new ArrayList<>());
 
         if(Preferences.restorePolicy.equals(RestorePolicy.ASYNCHRONOUS)) {
             List<RestoreCallable> callables = new ArrayList<>();
@@ -322,7 +325,7 @@ public class SnapshotUtil {
                 restoreResult.setErrorMsg("No monitor event from PV '" + snapshotItem.getConfigPv().getPvName() + "'");
                 restoreResultOptional = Optional.of(restoreResult);
             } else {
-                pv.write(VTypeHelper.toObject(snapshotItem.getValue()));
+                writeAndAwait(pv, snapshotItem.getValue());
             }
         } catch (Exception e) {
             LOG.log(Level.WARNING, "Failed to write to PV '" + snapshotItem.getConfigPv().getPvName() + "'", e);
@@ -339,6 +342,35 @@ public class SnapshotUtil {
         }
 
         return restoreResultOptional;
+    }
+
+    /**
+     * Writes a value and returns once the server has handled the write.
+     * <p>
+     * The caller releases the PV right after the write, which may close the channel, and with it the connection.
+     * With channel access (ca), {@link PV#write(Object)} does not wait for the server, so closing the channel may
+     * discard a write that is still on its way, without any error. A server handles the requests of a
+     * client in sequence, so its response to a read request sent after the write shows that the write was handled.
+     * </p>
+     * <p>
+     * {@link PV#asyncWrite(Object)} is not used on purpose: it completes when the record has completed processing,
+     * which for a motor is when it has reached its position, and a record that is busy accepts the value only
+     * when done, i.e. would discard it if the channel is closed before.
+     * </p>
+     *
+     * @param pv    A connected {@link PV}
+     * @param value The value to write
+     * @throws Exception if the write fails, or if the server does not respond within {@link Preferences#writeTimeout}.
+     */
+    private void writeAndAwait(PV pv, VType value) throws Exception {
+        pv.write(VTypeHelper.toObject(value));
+        try {
+            pv.asyncRead().get(Preferences.writeTimeout, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new TimeoutException("no response within " + Preferences.writeTimeout + " ms, value may not have been written");
+        } catch (ExecutionException e) {
+            throw new Exception("value may not have been written: " + e.getCause().getMessage(), e.getCause());
+        }
     }
 
     /**
